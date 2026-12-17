@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Character – Three.js</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #e9e9ec; overflow: hidden; font-family: system-ui, sans-serif; }
+  #ui { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); display: flex; gap: 8px; z-index: 2; }
+  #ui button { border: 0; padding: 10px 16px; border-radius: 999px; background: #fff; color: #222; font-weight: 600;
+    box-shadow: 0 2px 8px rgba(0,0,0,.12); cursor: pointer; }
+  #ui button.active { background: #222; color: #fff; }
+  #hint { position: fixed; top: 14px; left: 0; right: 0; text-align: center; color: #777; font-size: 13px; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="hint">Drag to orbit · scroll to zoom</div>
+<div id="ui">
+  <button data-m="idle" class="active">Idle</button>
+  <button data-m="walk">Walk</button>
+  <button data-m="wave">Wave</button>
+  <button data-m="dance">Dance</button>
+  <button data-m="turn">Turnaround</button>
+</div>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+
+// ---------- scene ----------
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0xe9e9ec);
+scene.fog = new THREE.Fog(0xe9e9ec, 8, 18);
+
+const camera = new THREE.PerspectiveCamera(35, innerWidth / innerHeight, 0.1, 100);
+camera.position.set(0, 1.3, 5.2);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 1.0, 0);
+controls.enableDamping = true;
+controls.minDistance = 1.2; controls.maxDistance = 10;
+
+scene.add(new THREE.HemisphereLight(0xffffff, 0xb8b0a8, 1.1));
+const key = new THREE.DirectionalLight(0xffffff, 2.2);
+key.position.set(2.5, 5, 3.5); key.castShadow = true;
+key.shadow.mapSize.set(2048, 2048);
+Object.assign(key.shadow.camera, { left: -3, right: 3, top: 3, bottom: -3 });
+scene.add(key);
+const rim = new THREE.DirectionalLight(0xfff0e0, 1.0); rim.position.set(-3, 3, -3); scene.add(rim);
+
+const ground = new THREE.Mesh(new THREE.CircleGeometry(30, 64), new THREE.MeshStandardMaterial({ color: 0xe4e4e7, roughness: 1 }));
+ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground);
+
+// ---------- materials ----------
+const M = {
+  skin:  new THREE.MeshStandardMaterial({ color: 0x7a4a30, roughness: 0.55 }),
+  skinD: new THREE.MeshStandardMaterial({ color: 0x5e3622, roughness: 0.6 }),
+  lip:   new THREE.MeshStandardMaterial({ color: 0x5a3020, roughness: 0.45 }),
+  hair:  new THREE.MeshStandardMaterial({ color: 0x1c1310, roughness: 0.95 }),
+  brow:  new THREE.MeshStandardMaterial({ color: 0x150d0a, roughness: 0.9 }),
+  white: new THREE.MeshStandardMaterial({ color: 0xf4efe8, roughness: 0.3 }),
+  iris:  new THREE.MeshStandardMaterial({ color: 0x3a2014, roughness: 0.25 }),
+  pupil: new THREE.MeshStandardMaterial({ color: 0x050505, roughness: 0.1 }),
+  tank:  new THREE.MeshStandardMaterial({ color: 0x1b1b1d, roughness: 0.85 }),
+  pants: new THREE.MeshStandardMaterial({ color: 0x3a3a3e, roughness: 0.8 }),
+  shoe:  new THREE.MeshStandardMaterial({ color: 0x111112, roughness: 0.4 }),
+  sole:  new THREE.MeshStandardMaterial({ color: 0x222224, roughness: 0.7 }),
+};
+
+function mesh(geo, mat, parent, pos = [0,0,0], rot = [0,0,0], scl = [1,1,1]) {
+  const m = new THREE.Mesh(geo, mat);
+  m.position.set(...pos); m.rotation.set(...rot); m.scale.set(...scl);
+  m.castShadow = true; m.receiveShadow = true;
+  parent.add(m); return m;
+}
+const joint = (parent, pos) => { const g = new THREE.Group(); g.position.set(...pos); parent.add(g); return g; };
+const sph = (r, w = 32, h = 24) => new THREE.SphereGeometry(r, w, h);
+// tapered limb hanging down from joint origin
+const limb = (rTop, rBot, len) => { const g = new THREE.CapsuleGeometry(1, 1, 8, 24); return { g, rTop, rBot, len }; };
+function taper(rTop, rBot, len, seg = 24) {
+  const g = new THREE.CylinderGeometry(rTop, rBot, len, seg, 1); g.translate(0, -len / 2, 0); return g;
+}
+
+// ---------- rig (meters, ~1.85m tall, lanky) ----------
+const root = new THREE.Group(); scene.add(root);
+const hips = joint(root, [0, 0.98, 0]);
+mesh(new RoundedBoxGeometry(0.30, 0.18, 0.17, 4, 0.07), M.pants, hips, [0, -0.02, 0]);
+
+const spine = joint(hips, [0, 0.06, 0]);
+// abdomen (tank top, slim)
+mesh(new THREE.CylinderGeometry(0.128, 0.138, 0.26, 24), M.tank, spine, [0, 0.12, 0], [0,0,0], [1,1,0.75]);
+const chest = joint(spine, [0, 0.25, 0]);
+// chest: tapered torso, wider at shoulders
+const torsoG = new THREE.CylinderGeometry(0.155, 0.13, 0.30, 28);
+mesh(torsoG, M.tank, chest, [0, 0.14, 0], [0,0,0], [1,1,0.68]);
+// skin of upper chest / shoulders showing above tank scoop
+mesh(sph(0.15), M.skin, chest, [0, 0.27, 0.0], [0,0,0], [1.2, 0.45, 0.62]);
+// tank straps
+for (const s of [-1, 1]) mesh(new RoundedBoxGeometry(0.04, 0.07, 0.16, 2, 0.015), M.tank, chest, [s*0.09, 0.285, 0], [0,0,s*0.25]);
+// deltoids
+for (const s of [-1, 1]) mesh(sph(0.06), M.skin, chest, [s*0.2, 0.28, 0], [0,0,0], [1, 0.9, 0.9]);
+
+// neck (long, thin)
+const neck = joint(chest, [0, 0.33, 0]);
+mesh(new THREE.CylinderGeometry(0.048, 0.056, 0.16, 20), M.skin, neck, [0, 0.07, 0]);
+const head = joint(neck, [0, 0.15, 0.01]);
+buildHead(head);
+
+function buildHead(h) {
+  // cranium + jaw
+  mesh(sph(0.115, 40, 32), M.skin, h, [0, 0.125, -0.005], [0,0,0], [0.93, 1.13, 1.0]);
+  mesh(sph(0.085, 32, 24), M.skin, h, [0, 0.045, 0.025], [0,0,0], [0.95, 0.95, 1.0]); // jaw/cheeks
+  mesh(sph(0.03), M.skin, h, [0, 0.0, 0.07], [0,0,0], [1.5, 0.8, 1]); // chin
+  // short hair cap (low cut, high hairline)
+  const cap = new THREE.SphereGeometry(0.118, 40, 24, 0, Math.PI*2, 0, Math.PI*0.42);
+  mesh(cap, M.hair, h, [0, 0.135, -0.01], [-0.18, 0, 0], [0.95, 1.12, 1.03]);
+  // ears — big, sticking out
+  for (const s of [-1, 1]) {
+    const ear = joint(h, [s*0.103, 0.115, -0.005]);
+    ear.rotation.y = s * 0.55;
+    mesh(sph(0.042), M.skin, ear, [s*0.018, 0, 0], [0,0,0], [0.35, 1.0, 0.75]);
+    mesh(sph(0.03), M.skinD, ear, [s*0.023, 0, 0.004], [0,0,0], [0.2, 0.75, 0.55]);
+  }
+  // eyes
+  for (const s of [-1, 1]) {
+    const e = joint(h, [s*0.038, 0.128, 0.087]);
+    mesh(sph(0.021), M.white, e, [0,0,0], [0,0,0], [1.1, 0.8, 0.6]);
+    mesh(sph(0.012), M.iris, e, [0, 0, 0.011], [0,0,0], [1,1,0.5]);
+    mesh(sph(0.006), M.pupil, e, [0, 0, 0.016], [0,0,0], [1,1,0.4]);
+    // upper lid (heavy, relaxed)
+    const lid = mesh(sph(0.023, 24, 12), M.skin, e, [0, 0.006, 0.002], [0,0,0], [1.1, 0.45, 0.65]);
+    lid.name = 'lid';
+    // brow — thick, straight
+    mesh(new RoundedBoxGeometry(0.052, 0.011, 0.018, 2, 0.005), M.brow, h, [s*0.04, 0.158, 0.096], [0.15, s*0.15, s*-0.06]);
+  }
+  // nose — broad
+  mesh(sph(0.018), M.skin, h, [0, 0.105, 0.105], [0,0,0], [0.8, 1.6, 0.9]);
+  mesh(sph(0.022), M.skin, h, [0, 0.078, 0.108], [0,0,0], [1.35, 0.85, 1]);
+  for (const s of [-1, 1]) mesh(sph(0.014), M.skinD, h, [s*0.021, 0.075, 0.1], [0,0,0], [1, 0.8, 1]);
+  // lips — full
+  mesh(sph(0.03), M.lip, h, [0, 0.047, 0.098], [0,0,0], [1.25, 0.32, 0.6]);
+  mesh(sph(0.03), M.lip, h, [0, 0.032, 0.095], [0,0,0], [1.15, 0.38, 0.6]);
+}
+
+// arms
+const arms = {};
+for (const s of [-1, 1]) {
+  const sh = joint(chest, [s*0.2, 0.27, 0]);
+  mesh(taper(0.045, 0.036, 0.30), M.skin, sh);
+  const el = joint(sh, [0, -0.30, 0]);
+  mesh(sph(0.037), M.skin, el);
+  mesh(taper(0.036, 0.026, 0.27), M.skin, el);
+  const wr = joint(el, [0, -0.27, 0]);
+  mesh(new RoundedBoxGeometry(0.04, 0.09, 0.075, 3, 0.018), M.skin, wr, [0, -0.045, 0]);
+  for (let i = 0; i < 4; i++) mesh(new THREE.CapsuleGeometry(0.008, 0.045, 4, 8), M.skin, wr, [0, -0.11, 0.028 - i*0.018]);
+  mesh(new THREE.CapsuleGeometry(0.009, 0.035, 4, 8), M.skin, wr, [s*0.012, -0.07, 0.04], [0.5,0,0]);
+  arms[s] = { sh, el, wr };
+}
+// legs
+const legs = {};
+for (const s of [-1, 1]) {
+  const hp = joint(hips, [s*0.085, -0.06, 0]);
+  mesh(taper(0.072, 0.05, 0.45), M.pants, hp);
+  const kn = joint(hp, [0, -0.45, 0]);
+  mesh(sph(0.05), M.pants, kn);
+  mesh(taper(0.05, 0.037, 0.43), M.pants, kn);
+  const an = joint(kn, [0, -0.43, 0]);
+  mesh(new RoundedBoxGeometry(0.09, 0.07, 0.25, 4, 0.03), M.shoe, an, [0, -0.025, 0.05]);
+  mesh(new RoundedBoxGeometry(0.095, 0.018, 0.255, 2, 0.008), M.sole, an, [0, -0.055, 0.05]);
+  legs[s] = { hp, kn, an };
+}
+
+// ---------- animation ----------
+const lerp = THREE.MathUtils.lerp;
+let mode = 'idle', blend = 0, prevPose = null;
+const S = Math.sin;
+
+function pose(m, t) {
+  const p = { hipsY: 0, hipsRY: 0, hipsRZ: 0, spineX: 0, spineY: 0, chestZ: 0, neckX: 0, headX: 0, headY: 0, headZ: 0, rootRY: 0 };
+  for (const s of [-1, 1]) Object.assign(p, {
+    ['shX'+s]: 0, ['shZ'+s]: s*0.08, ['elX'+s]: -0.12, ['wrZ'+s]: 0,
+    ['hpX'+s]: 0, ['knX'+s]: 0, ['anX'+s]: 0,
+  });
+  if (m === 'idle' || m === 'turn') {
+    const b = S(t * 1.6);
+    p.hipsY = b * 0.004; p.spineX = b * 0.015; p.chestZ = S(t*0.7)*0.01;
+    p.headY = S(t * 0.4) * 0.12; p.headX = S(t*0.55) * 0.04;
+    for (const s of [-1,1]) { p['shZ'+s] = s*(0.08 + b*0.012); p['elX'+s] = -0.12 - b*0.02; }
+    if (m === 'turn') p.rootRY = t * 0.6;
+  } else if (m === 'walk') {
+    const w = t * 5.2;
+    p.hipsY = -Math.abs(S(w)) * 0.03 + 0.01; p.hipsRY = S(w)*0.12; p.hipsRZ = S(w)*0.04;
+    p.spineY = -S(w)*0.2; p.spineX = 0.05; p.headY = S(w)*0.08; p.headX = -0.05;
+    for (const s of [-1,1]) {
+      const ph = s*S(w);
+      p['hpX'+s] = -ph*0.5;
+      p['knX'+s] = Math.max(0, S(w*s + (s>0?0:Math.PI) + 1.6)) * 0.9 + 0.05;
+      p['anX'+s] = ph*0.25;
+      p['shX'+s] = ph*0.45; p['elX'+s] = -0.25 - Math.max(0, ph)*0.35;
+    }
+  } else if (m === 'wave') {
+    const b = S(t*1.6);
+    p.headZ = 0.08; p.headY = 0.1; p.chestZ = -0.04; p.hipsY = b*0.004;
+    p['shZ1'] = 0.08; p['elX1'] = -0.12;
+    p['shZ-1'] = -2.6; p['shX-1'] = -0.2; p['elX-1'] = 0; p['wrZ-1'] = 0;
+    // forearm waving: rotate elbow in z-plane via x after arm raised
+    p.waveEl = -0.5 + S(t*8)*0.45;
+  } else if (m === 'dance') {
+    const d = t * 6;
+    p.hipsY = -Math.abs(S(d))*0.06; p.hipsRZ = S(d)*0.08; p.hipsRY = S(d*0.5)*0.3;
+    p.chestZ = -S(d)*0.12; p.headZ = S(d)*0.12; p.headX = Math.abs(S(d))*0.15;
+    for (const s of [-1,1]) {
+      p['shZ'+s] = s*(0.6 + S(d + (s>0?0:Math.PI))*0.5);
+      p['shX'+s] = -0.6 + S(d*0.5)*0.3; p['elX'+s] = -1.4 + S(d)*0.3;
+      const bend = Math.abs(S(d))*0.35;
+      p['hpX'+s] = -bend; p['knX'+s] = bend*2; p['anX'+s] = -bend;
+    }
+  }
+  return p;
+}
+
+function apply(p) {
+  root.rotation.y = p.rootRY;
+  hips.position.y = 0.98 + p.hipsY; hips.rotation.set(0, p.hipsRY, p.hipsRZ);
+  spine.rotation.set(p.spineX, p.spineY, 0); chest.rotation.z = p.chestZ;
+  neck.rotation.x = p.neckX; head.rotation.set(p.headX, p.headY, p.headZ);
+  for (const s of [-1,1]) {
+    const a = arms[s], l = legs[s];
+    a.sh.rotation.set(p['shX'+s], 0, p['shZ'+s]);
+    a.el.rotation.set(p['elX'+s], 0, 0);
+    a.wr.rotation.set(0, 0, p['wrZ'+s]);
+    l.hp.rotation.x = p['hpX'+s]; l.kn.rotation.x = p['knX'+s]; l.an.rotation.x = p['anX'+s];
+  }
+  if (p.waveEl !== undefined) { arms[-1].el.rotation.set(0, 0, p.waveEl); }
+}
+
+function mix(a, b, k) {
+  const o = {};
+  for (const key in b) o[key] = lerp(a[key] ?? b[key], b[key], k);
+  if (!('waveEl' in b) && 'waveEl' in a && k < 1) o.waveEl = a.waveEl * (1 - k);
+  return o;
+}
+
+// blinking
+const lids = []; head.traverse(o => o.name === 'lid' && lids.push(o));
+let nextBlink = 2;
+
+const clock = new THREE.Clock();
+let switchT = 0;
+renderer.setAnimationLoop(() => {
+  const t = clock.getElapsedTime();
+  let p = pose(mode, t);
+  if (prevPose) {
+    const k = Math.min(1, (t - switchT) / 0.4);
+    const e = k * k * (3 - 2 * k);
+    p = mix(prevPose, p, e);
+    if (k >= 1) prevPose = null;
+  }
+  apply(p);
+  // blink
+  if (t > nextBlink) {
+    const bt = t - nextBlink;
+    const c = bt < 0.08 ? bt/0.08 : bt < 0.16 ? 1 - (bt-0.08)/0.08 : 0;
+    lids.forEach(l => { l.scale.y = 0.45 + c * 0.6; l.position.y = 0.006 - c*0.006; });
+    if (bt > 0.16) nextBlink = t + 2 + Math.random() * 3;
+  }
+  controls.update();
+  renderer.render(scene, camera);
+});
+let lastPose = pose('idle', 0);
+const origApply = apply;
+
+document.querySelectorAll('#ui button').forEach(b => b.onclick = () => {
+  const t = clock.getElapsedTime();
+  prevPose = pose(mode, t); switchT = t;
+  if (mode === 'turn') prevPose.rootRY = root.rotation.y % (Math.PI*2);
+  mode = b.dataset.m;
+  if (mode !== 'turn') prevPose.rootRY = prevPose.rootRY % (Math.PI*2);
+  document.querySelectorAll('#ui button').forEach(x => x.classList.toggle('active', x === b));
+});
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+</script>
+</body>
+</html>
